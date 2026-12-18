@@ -38,13 +38,13 @@ jobs:
           source_root = Path("app/src/main/cpp")
           extensions = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 
-          # The actual protocol value in this branch is a local variable:
+          # In this branch the protocol value is:
           # int iVersion = <number>; inside CNetGame::Packet_ConnectionSucceeded.
           function_re = re.compile(
-              r"void\\s+CNetGame::Packet_ConnectionSucceeded\\s*\\([^)]*\\)\\s*\\{(.*?)^\\}",
+              r"(void\s+CNetGame::Packet_ConnectionSucceeded\s*\([^)]*\)\s*\{)(.*?)(^\})",
               re.MULTILINE | re.DOTALL,
           )
-          version_re = re.compile(r"(\\bint\\s+iVersion\\s*=\\s*)\\d+(\\s*;)")
+          version_re = re.compile(r"(\bint\s+iVersion\s*=\s*)\d+(\s*;)")
 
           if not source_root.is_dir():
               sys.exit(f"ERROR: native source directory not found: {source_root}")
@@ -57,35 +57,29 @@ jobs:
                   continue
 
               original = path.read_text(encoding="utf-8-sig", errors="replace")
-              updated = original
-              matches_in_file = 0
-
-              def replace_version(match):
-                  nonlocal_placeholder = None
-                  return match.group(1) + "4057" + match.group(2)
 
               def patch_function(function_match):
-                  nonlocal_dummy = None
-                  body = function_match.group(1)
+                  global declarations_found
+                  prefix, body, suffix = function_match.groups()
+                  new_body, count = version_re.subn(
+                      lambda match: match.group(1) + "4057" + match.group(2),
+                      body,
+                      count=1,
+                  )
+                  declarations_found += count
+                  return prefix + new_body + suffix
 
-                  def replace_version(match):
-                      return match.group(1) + "4057" + match.group(2)
-
-                  new_body, count = version_re.subn(replace_version, body, count=1)
-                  nonlocal_state[0] += count
-                  return function_match.group(0).replace(body, new_body, 1)
-
-              nonlocal_state = [0]
               updated = function_re.sub(patch_function, original)
 
-              if nonlocal_state[0]:
-                  declarations_found += nonlocal_state[0]
-                  if updated != original:
-                      path.write_text(updated, encoding="utf-8")
-                      files_changed.append(str(path))
-                      print(f"UPDATED: {path} (iVersion=4057)")
-                  else:
-                      print(f"OK: {path} (already iVersion=4057)")
+              if updated != original:
+                  path.write_text(updated, encoding="utf-8")
+                  files_changed.append(str(path))
+                  print(f"UPDATED: {path} (iVersion=4057)")
+              elif function_re.search(original) and version_re.search(
+                  function_re.search(original).group(2)
+              ):
+                  print(f"OK: {path} (already iVersion=4057)")
+                  declarations_found += 1
 
           if declarations_found == 0:
               sys.exit(
@@ -93,7 +87,7 @@ jobs:
                   "CNetGame::Packet_ConnectionSucceeded."
               )
 
-          print(f"\\nProtocol declarations found: {declarations_found}")
+          print(f"\nProtocol declarations found: {declarations_found}")
           if files_changed:
               print("Files changed:")
               for filename in files_changed:
