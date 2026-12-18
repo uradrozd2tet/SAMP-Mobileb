@@ -38,7 +38,7 @@ jobs:
           source_root = Path("app/src/main/cpp")
           extensions = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 
-          # In this branch the protocol value is:
+          # Actual declaration in this branch:
           # int iVersion = <number>; inside CNetGame::Packet_ConnectionSucceeded.
           function_re = re.compile(
               r"(void\s+CNetGame::Packet_ConnectionSucceeded\s*\([^)]*\)\s*\{)(.*?)(^\})",
@@ -57,6 +57,7 @@ jobs:
                   continue
 
               original = path.read_text(encoding="utf-8-sig", errors="replace")
+              found_before = declarations_found
 
               def patch_function(function_match):
                   global declarations_found
@@ -75,11 +76,8 @@ jobs:
                   path.write_text(updated, encoding="utf-8")
                   files_changed.append(str(path))
                   print(f"UPDATED: {path} (iVersion=4057)")
-              elif function_re.search(original) and version_re.search(
-                  function_re.search(original).group(2)
-              ):
+              elif declarations_found > found_before:
                   print(f"OK: {path} (already iVersion=4057)")
-                  declarations_found += 1
 
           if declarations_found == 0:
               sys.exit(
