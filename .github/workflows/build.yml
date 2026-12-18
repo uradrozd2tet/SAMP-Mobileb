@@ -1,0 +1,116 @@
+name: Build SAMP-Mobile Android APK
+
+on:
+  push:
+    branches:
+      - GTA-2.11
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Patch protocol version to 4057
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          source_root = Path("app/src/main/cpp")
+          extensions = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
+
+          # The actual protocol value in this branch is a local variable:
+          # int iVersion = <number>; inside CNetGame::Packet_ConnectionSucceeded.
+          function_re = re.compile(
+              r"void\\s+CNetGame::Packet_ConnectionSucceeded\\s*\\([^)]*\\)\\s*\\{(.*?)^\\}",
+              re.MULTILINE | re.DOTALL,
+          )
+          version_re = re.compile(r"(\\bint\\s+iVersion\\s*=\\s*)\\d+(\\s*;)")
+
+          if not source_root.is_dir():
+              sys.exit(f"ERROR: native source directory not found: {source_root}")
+
+          declarations_found = 0
+          files_changed = []
+
+          for path in sorted(source_root.rglob("*")):
+              if not path.is_file() or path.suffix.lower() not in extensions:
+                  continue
+
+              original = path.read_text(encoding="utf-8-sig", errors="replace")
+              updated = original
+              matches_in_file = 0
+
+              def replace_version(match):
+                  nonlocal_placeholder = None
+                  return match.group(1) + "4057" + match.group(2)
+
+              def patch_function(function_match):
+                  nonlocal_dummy = None
+                  body = function_match.group(1)
+
+                  def replace_version(match):
+                      return match.group(1) + "4057" + match.group(2)
+
+                  new_body, count = version_re.subn(replace_version, body, count=1)
+                  nonlocal_state[0] += count
+                  return function_match.group(0).replace(body, new_body, 1)
+
+              nonlocal_state = [0]
+              updated = function_re.sub(patch_function, original)
+
+              if nonlocal_state[0]:
+                  declarations_found += nonlocal_state[0]
+                  if updated != original:
+                      path.write_text(updated, encoding="utf-8")
+                      files_changed.append(str(path))
+                      print(f"UPDATED: {path} (iVersion=4057)")
+                  else:
+                      print(f"OK: {path} (already iVersion=4057)")
+
+          if declarations_found == 0:
+              sys.exit(
+                  "ERROR: iVersion declaration was not found inside "
+                  "CNetGame::Packet_ConnectionSucceeded."
+              )
+
+          print(f"\\nProtocol declarations found: {declarations_found}")
+          if files_changed:
+              print("Files changed:")
+              for filename in files_changed:
+                  print(f"  {filename}")
+          else:
+              print("No files needed changes; protocol version was already 4057.")
+          PY
+
+      - name: Build Debug APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAMP-Mobile-GTA-2.11-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
