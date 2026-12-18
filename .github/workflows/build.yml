@@ -1,0 +1,68 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Dump network code for analysis
+        run: |
+          grep -rniE "NETGAME_VERSION|ClientJoin|AUTH_KEY|auth_key|gpci|uiChallenge|2\.1 Client" \
+            . --include=*.cpp --include=*.h --include=*.hpp \
+            --exclude-dir=.git --exclude-dir=build | head -n 200 || true
+
+      - name: Patch NETGAME_VERSION to 4057
+        run: |
+          python3 - <<'EOF'
+          import re, pathlib, sys
+          pats = [
+              re.compile(r'(#\s*define\s+NETGAME_VERSION\s+)\d+'),
+              re.compile(r'((?:const|constexpr)\s+[\w\s]*NETGAME_VERSION\s*=\s*)\d+'),
+          ]
+          hits = 0
+          files = []
+          for ext in ("*.h", "*.hpp", "*.cpp"):
+              files += pathlib.Path(".").rglob(ext)
+          for p in files:
+              if ".git" in p.parts or "build" in p.parts:
+                  continue
+              s = p.read_text(errors="ignore")
+              n = s
+              for pat in pats:
+                  n = pat.sub(r'\g<1>4057', n)
+              if n != s:
+                  p.write_text(n)
+                  print("patched:", p)
+                  hits += 1
+          if hits == 0:
+              print("NETGAME_VERSION not found")
+              sys.exit(1)
+          EOF
+
+      - name: Build debug APK
+        run: |
+          GRADLEW=$(find . -maxdepth 3 -name gradlew | head -n 1)
+          if [ -z "$GRADLEW" ]; then echo "gradlew not found"; exit 1; fi
+          cd "$(dirname "$GRADLEW")"
+          chmod +x gradlew
+          ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAMP-Mobile-debug
+          path: "**/build/outputs/apk/debug/*.apk"
